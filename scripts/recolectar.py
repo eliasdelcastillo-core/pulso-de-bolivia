@@ -8,17 +8,18 @@ import re
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from threading import Lock
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree
 
-from clasificar import ACTORS, annotate
-from paginas import BOLIVIA, Page, article_from_page, date_value, host_key, public_url, url_date
+from clasificar import ACTORS, annotate, assess_tone_and_stance
+from paginas import BOLIVIA, Page, article_from_page, clean, date_value, host_key, public_url, url_date
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +53,8 @@ class Site:
         try:
             text = self.request(robots_url)
         except HTTPError as exc:
-            if exc.code not in (404, 410):
+            feed_is_public = source.get("feedOnly") and exc.code in (401, 403)
+            if exc.code not in (404, 410) and not feed_is_public:
                 raise SiteUnavailable(f"robots.txt HTTP {exc.code}") from exc
             text = ""
         self.robots.parse(text.splitlines() or ["User-agent: *", "Disallow:"])
@@ -187,14 +189,76 @@ def discover_lists(site, add, start, end, pages):
                 break
 
 
-def collect_source(source, start, end, pages, known_urls, through):
+def rss_records(site, address, markup):
+    try:
+        root = ElementTree.fromstring(markup)
+    except ElementTree.ParseError:
+        if site.source.get("feedHeadlines"):
+            for href, title in Page(markup).headline_links.items():
+                url = site.candidate(address, href)
+                if url and (published := url_date(url)) and len(title) >= 12:
+                    yield {
+                        "url": url, "title": title, "publishedAt": published.isoformat(), "datePrecision": "day",
+                        "subtitle": None, "summary": "", "author": None, "section": None, "text": None,
+                        "captureMethod": "headline-index",
+                    }
+        else:
+            site.error("el canal no devolvió RSS válido", address)
+        return
+
+    for item in root.findall(".//item"):
+        fields = {node.tag.rsplit("}", 1)[-1]: node.text for node in item}
+        url = site.candidate(address, fields.get("link") or "")
+        title = clean(fields.get("title"))
+        published = date_value(fields.get("pubDate"))
+        if not url or not title or not published:
+            continue
+        paragraphs = Page("<article>" + (fields.get("encoded") or "") + "</article>").paragraphs
+        text = "\n\n".join(dict.fromkeys(paragraph for _, paragraph in paragraphs if len(paragraph) > 15))
+        desc = clean(re.sub(r"<[^>]+>", " ", fields.get("description") or ""))
+        categories = [clean(node.text) for node in item.findall("category")]
+        yield {
+            "url": url, "title": title, "publishedAt": published.isoformat(),
+            "datePrecision": "time" if isinstance(published, datetime) else "day",
+            "subtitle": desc or None, "summary": desc or text.split("\n", 1)[0][:420],
+            "author": clean(fields.get("creator")) or None, "section": ", ".join(filter(None, categories)) or None,
+            "text": text or None, "captureMethod": "rss",
+        }
+
+
+def discover_feeds(site, start, end, pages):
+    daily_pattern = site.source.get("dailyFeed")
+    routes = list(site.source.get("feeds", []))
+    if daily_pattern:
+        routes = [(start + timedelta(days=offset)).strftime(daily_pattern)
+                  for offset in range((end - start).days + 1)] + routes
+    for route in routes:
+        base = urljoin(site.home, route)
+        seen = set()
+        for page_number in range(1 if site.source.get("feedHeadlines") else pages):
+            address = base if page_number == 0 else base + "?" + urlencode({"paged": page_number + 1})
+            markup = site.fetch(address)
+            if not markup:
+                break
+            records = [record for record in rss_records(site, address, markup) if record["url"] not in seen]
+            if not records:
+                break
+            seen.update(record["url"] for record in records)
+            dates = [local_day(record["publishedAt"]) for record in records]
+            for record in records:
+                yield record
+            if dates and max(dates) < start:
+                break
+
+
+def collect_source(source, start, end, pages, known_urls, through, checkpoint):
     report = {"id": source["id"], "name": source["name"], "discovered": 0, "saved": 0, "existing": 0, "errors": []}
     try:
         site = Site(source)
     except (OSError, URLError, SiteUnavailable) as error:
         report["errors"].append({"url": source["home"], "reason": str(error)})
         return [], report
-    if not site.allowed(source["home"]):
+    if not source.get("feedOnly") and not site.allowed(source["home"]):
         report["errors"].append({"url": source["home"], "reason": "portada restringida por robots.txt"})
         return [], report
 
@@ -207,48 +271,69 @@ def collect_source(source, start, end, pages, known_urls, through):
         previous_section, previous_stamp = candidates.get(candidate, ("", None))
         candidates[candidate] = (previous_section or section, previous_stamp or stamp)
 
-    discover_maps(site, add, start, end)
-    discover_lists(site, add, start, end, pages)
-    report["discovered"] = len(candidates)
-    records = []
-    for address, (section, stamp) in candidates.items():
-        if url_key(address) in known_urls:
-            report["existing"] += 1
-            continue
-        markup = site.fetch(address)
-        if not markup:
-            continue
-        try:
-            article = article_from_page(source, address, markup, stamp)
-        except (TypeError, ValueError, UnicodeError) as error:
-            site.error(f"metadatos sin interpretar: {error}", address)
-            continue
-        if not article:
-            site.error("sin estructura, titular o fecha verificable", address)
-            continue
+    pending = []
+
+    def keep(article, section):
         published = date_value(article["publishedAt"])
         local = published.date() if isinstance(published, datetime) else published
         if not start <= local <= end or (through and isinstance(published, datetime) and published > through):
-            continue
-        path_section = unquote(urlsplit(address).path.strip("/")).rsplit("/", 1)[0].split("/")[-1]
+            return
+        key = url_key(article["url"])
+        if key in known_urls:
+            report["existing"] += 1
+            return
+        path = unquote(urlsplit(article["url"]).path.strip("/"))
+        path_section = path.rsplit("/", 1)[0].split("/")[-1]
         if path_section.isdigit():
-            path_section = unquote(urlsplit(address).path.strip("/")).split("/")[0]
+            path_section = path.split("/")[0]
         article["section"] = article["section"] or section or path_section or None
         evaluation = annotate(article, section)
         if evaluation is None:
-            continue
-        key = url_key(article["url"])
+            return
         article.update({
             "id": hashlib.sha256(f"{source['id']}:{key}".encode()).hexdigest()[:24],
             "sourceId": source["id"], "source": source["name"], "collectedAt": datetime.now(BOLIVIA).isoformat(),
             **evaluation,
         })
-        records.append(article)
-    report["saved"] = len(records)
+        known_urls.add(key)
+        pending.append(article)
+        report["saved"] += 1
+        if len(pending) >= 8:
+            checkpoint(pending)
+            pending.clear()
+
+    if source.get("feedOnly"):
+        for article in discover_feeds(site, start, end, pages):
+            report["discovered"] += 1
+            keep(article, "")
+    else:
+        discover_maps(site, add, start, end)
+        discover_lists(site, add, start, end, pages)
+        report["discovered"] = len(candidates)
+        print(f"{source['name']}: {len(candidates)} enlaces candidatos (intervalo entre peticiones: {site.delay:g} s)",
+              flush=True)
+        for address, (section, stamp) in candidates.items():
+            if url_key(address) in known_urls:
+                report["existing"] += 1
+                continue
+            markup = site.fetch(address)
+            if not markup:
+                continue
+            try:
+                article = article_from_page(source, address, markup, stamp)
+            except (TypeError, ValueError, UnicodeError) as error:
+                site.error(f"metadatos sin interpretar: {error}", address)
+                continue
+            if not article:
+                site.error("sin estructura, titular o fecha verificable", address)
+                continue
+            keep(article, section)
+    if pending:
+        checkpoint(pending)
     report["errors"] = site.errors
-    print(f"{source['name']}: {len(records)} nuevos, {report['existing']} registrados, {len(candidates)} enlaces candidatos",
+    print(f"{source['name']}: {report['saved']} recuperados, {report['existing']} registrados, {len(candidates)} enlaces candidatos",
           flush=True)
-    return records, report
+    return [], report
 
 
 def url_key(url):
@@ -291,16 +376,54 @@ def projection(corpus):
     }
 
 
+def save_run(args, start, end, all_sources, reports, received):
+    merged = {(article["sourceId"], url_key(article["url"])): article for article in load_articles(args.output)}
+    for article in received:
+        key = (article["sourceId"], url_key(article["url"]))
+        previous = merged.get(key, {})
+        improved = {field: value for field, value in article.items() if value is not None}
+        merged[key] = {**previous, **improved, "collectedAt": previous.get("collectedAt", article["collectedAt"])}
+    if not merged:
+        return 0
+    corpus = {
+        "schemaVersion": 1,
+        "generatedAt": datetime.now(BOLIVIA).isoformat(),
+        "lastRun": {"from": start.isoformat(), "to": end.isoformat(), "sources": reports},
+        "sources": [{"id": source["id"], "name": source["name"], "url": source["home"]} for source in all_sources],
+        "actors": {key: {"label": name, "type": kind} for key, (name, kind, _) in ACTORS.items()},
+        "articles": sorted(merged.values(), key=lambda article: article["publishedAt"], reverse=True),
+    }
+    write_json(args.output, corpus)
+    write_json(args.public_output, projection(corpus))
+    return len(merged)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--from-date", type=date.fromisoformat)
     parser.add_argument("--to-date", type=date.fromisoformat)
     parser.add_argument("--daily", action="store_true")
-    parser.add_argument("--pages", type=int, default=14, help="Máximo de páginas por archivo o sección")
+    parser.add_argument("--assess-existing", action="store_true", help="Evalúa el corpus existente sin consultar los medios")
+    parser.add_argument("--pages", type=int, help="Máximo de páginas por archivo o sección")
     parser.add_argument("--source", action="append", help="Limita esta ejecución a un ID de fuente")
     parser.add_argument("--output", type=Path, default=ROOT / "data" / "noticias.json")
     parser.add_argument("--public-output", type=Path, default=ROOT / "public" / "datos" / "noticias.json")
     args = parser.parse_args()
+    if args.pages is None:
+        args.pages = 3 if args.daily else 14
+    if args.assess_existing:
+        if args.from_date or args.to_date or args.daily or args.source:
+            parser.error("--assess-existing actúa sobre el corpus guardado y no admite filtros de recolección.")
+        corpus = json.loads(args.output.read_text(encoding="utf-8"))
+        for article in corpus["articles"]:
+            article.update(assess_tone_and_stance(article))
+        corpus["generatedAt"] = datetime.now(BOLIVIA).isoformat()
+        write_json(args.output, corpus)
+        write_json(args.public_output, projection(corpus))
+        tones = sum(bool(article["sentiment"]) for article in corpus["articles"])
+        positions = sum(len(article["stance"]) for article in corpus["articles"])
+        print(f"{len(corpus['articles'])} publicaciones, {tones} con tono y {positions} evaluaciones de posición")
+        return 0
     now = datetime.now(BOLIVIA)
     if args.daily and (args.from_date or args.to_date):
         parser.error("--daily es incompatible con las fechas explícitas")
@@ -316,33 +439,35 @@ def main():
     old = load_articles(args.output)
     existing = {}
     for article in old:
-        existing.setdefault(article["sourceId"], set()).add(url_key(article["url"]))
+        if article.get("text") or article.get("captureMethod") == "headline-index":
+            existing.setdefault(article["sourceId"], set()).add(url_key(article["url"]))
     through = now if end >= now.date() else None
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        futures = [pool.submit(collect_source, source, start, end, args.pages, existing.get(source["id"], set()), through)
-                   for source in sources]
-        results = [future.result() for future in futures]
+    reports = []
+    total = 0
+    lock = Lock()
 
-    reports = [report for _, report in results]
-    complete = load_articles(args.output)
-    merged = {(article["sourceId"], url_key(article["url"])): article for article in complete}
-    for records, _ in results:
-        for article in records:
-            merged.setdefault((article["sourceId"], url_key(article["url"])), article)
-    corpus = {
-        "schemaVersion": 1,
-        "generatedAt": datetime.now(BOLIVIA).isoformat(),
-        "lastRun": {"from": start.isoformat(), "to": end.isoformat(), "sources": reports},
-        "sources": [{"id": source["id"], "name": source["name"], "url": source["home"]} for source in all_sources],
-        "actors": {key: {"label": name, "type": kind} for key, (name, kind, _) in ACTORS.items()},
-        "articles": sorted(merged.values(), key=lambda article: article["publishedAt"], reverse=True),
-    }
-    print(json.dumps({"total": len(merged), "sources": reports}, ensure_ascii=False))
-    if not merged:
-        return 2
-    write_json(args.output, corpus)
-    write_json(args.public_output, projection(corpus))
-    return 0
+    def checkpoint(records):
+        nonlocal total
+        with lock:
+            total = save_run(args, start, end, all_sources, reports, records)
+
+    with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+        futures = {pool.submit(collect_source, source, start, end, args.pages, existing.get(source["id"], set()), through,
+                               checkpoint): source
+                   for source in sources}
+        for future in as_completed(futures):
+            source = futures[future]
+            try:
+                records, report = future.result()
+            except (AssertionError, LookupError, TypeError, ValueError, OSError, SiteUnavailable) as error:
+                records = []
+                report = {"id": source["id"], "name": source["name"], "saved": 0,
+                          "errors": [{"url": source["home"], "reason": str(error)}]}
+            with lock:
+                reports.append(report)
+                total = save_run(args, start, end, all_sources, reports, records)
+    print(json.dumps({"total": total, "sources": reports}, ensure_ascii=False))
+    return 0 if total else 2
 
 
 if __name__ == "__main__":

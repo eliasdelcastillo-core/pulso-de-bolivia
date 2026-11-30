@@ -161,6 +161,7 @@ function Sentiment({ analytics, total }) {
         <section className="analysis-card">
           <h4>Polaridad del texto</h4>
           <p className="chart-note">{formatNumber(classified)} de {formatNumber(total)} publicaciones con tono clasificado.</p>
+          <p className="chart-note">La clasificación automática requiere expresiones valorativas explícitas.</p>
           <PolarityChart counts={counts} />
         </section>
         <RankedList title="Emociones predominantes" items={emotions} accent />
@@ -184,6 +185,7 @@ function Position({ analytics, total }) {
       <p className="chart-note">
         {formatNumber(assessed)} de {formatNumber(total)} publicaciones con posición evaluada para este referente.
       </p>
+      <p className="chart-note">Se cuentan posturas explícitas del autor en columnas y editoriales.</p>
       {assessed > 0 ? <PolarityChart counts={target.counts} stance /> : (
         <p className="no-measure">Sin posicionamientos evaluados para la selección actual.</p>
       )}

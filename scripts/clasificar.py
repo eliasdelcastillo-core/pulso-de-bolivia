@@ -27,7 +27,7 @@ SECTIONS = {
     "Salud": r"salud|bienestar",
     "Internacional": r"mundo|internacional|bbc",
     "Sociedad": r"sociedad|comunidad|local|regionales|cochabamba|la paz|santa cruz|derechos humanos|pueblos indigenas",
-    "Coyuntura": r"coyuntura|pais|nacional|comunicados|opinion|editoriales?|reportajes|entrevistas",
+    "Coyuntura": r"coyuntura|pais|nacional|comunicados|opinion|columnistas|columnas|voces|editoriales?|reportajes|entrevistas",
 }
 
 TOPIC_WORDS = {
@@ -47,11 +47,70 @@ FRAMES = {
     "Seguridad": r"operativo policial|seguridad ciudadana|prevencion del delito|riesgo para la seguridad|amenaza a la seguridad",
 }
 
+TONE_EXPRESSIONS = {
+    "positive": {
+        "Optimismo": r"es (?:una )?buena noticia|es alentador|motivo de optimismo|un paso en la direccion correcta",
+        "Aprecio": r"merece reconocimiento|es loable|es encomiable|merece ser celebrado",
+        "Esperanza": r"abre una oportunidad|da motivos para la esperanza",
+    },
+    "negative": {
+        "Preocupación": r"es preocupante|resulta preocupante|siembra preocupacion|nos preocupa",
+        "Indignación": r"resulta inaceptable|es inaceptable|es inadmisible|merece repudio",
+        "Desaprobación": r"es lamentable|resulta lamentable|es un grave retroceso|es un fracaso",
+    },
+}
+
+STANCE_EXPRESSIONS = {
+    "positive": r"respaldamos|apoyamos|celebramos|saludamos|valoramos positivamente",
+    "negative": r"rechazamos|repudiamos|condenamos|nos oponemos|no respaldamos|no apoyamos",
+}
+
+EXPLICIT_ATTRIBUTION = re.compile(
+    r'\b(?:dijo|explico|afirmo|comento|segun|aseguro|sostuvo|manifesto|declaro|expreso|cito|senalo|anadio|agrego)\b'
+)
+QUOTED = re.compile(r'«[^»]*»|“[^”]*”|"[^"]*"|‘[^’]*’')
+
 DEPARTMENTS = ["Beni", "Chuquisaca", "Cochabamba", "La Paz", "Oruro", "Pando", "Potosí", "Santa Cruz", "Tarija"]
 
 
 def matches(pattern, text):
     return re.search(r"\b(?:" + pattern + r")\b", text) is not None
+
+
+def assess_tone_and_stance(article):
+    body = article.get("text") or ""
+    own_voice = normalize(QUOTED.sub(" ", body))
+    sentences = [line.strip() for line in re.split(r"[.!?;\n]+", own_voice)
+                 if line.strip() and not EXPLICIT_ATTRIBUTION.search(line)]
+    signals = {polarity: set() for polarity in TONE_EXPRESSIONS}
+    for sentence in sentences:
+        for polarity, emotions in TONE_EXPRESSIONS.items():
+            for emotion, pattern in emotions.items():
+                if re.search(r"\b(?<!no )(?:%s)\b" % pattern, sentence):
+                    signals[polarity].add(emotion)
+    tones = [polarity for polarity, labeled in signals.items() if labeled]
+    tone = tones[0] if len(tones) == 1 else None
+
+    section = normalize(article.get("section") or "")
+    path = normalize(article.get("url") or "")
+    positions = {}
+    if matches(r"opinion|columnistas|columnas|editoriales?|voces", section) or re.search(
+        r"/(?:opinion|columnistas|columnas|editoriales?|voces)/", path
+    ):
+        for sentence in sentences:
+            for polarity, pattern in STANCE_EXPRESSIONS.items():
+                statement = re.match(r"^(?:nosotros\s+)?(?:" + pattern + r")\s+(?:a\b|al\b|el\b|la\b|las\b|los\b)?\s*(.{3,105})", sentence)
+                if not statement:
+                    continue
+                target = re.split(r"[,:\u2014]|\b(?:porque|pero|aunque|por)\b", statement[1], maxsplit=1)[0]
+                actors = [key for key, (_, _, name) in ACTORS.items() if matches(name, target)]
+                if len(actors) == 1:
+                    positions.setdefault(actors[0], set()).add(polarity)
+    return {
+        "sentiment": tone,
+        "emotions": sorted(signals[tone]) if tone else [],
+        "stance": {actor: next(iter(polarities)) for actor, polarities in positions.items() if len(polarities) == 1},
+    }
 
 
 def annotate(article, section_hint):
@@ -77,5 +136,5 @@ def annotate(article, section_hint):
     return {
         "topic": topic, "department": department, "actors": actors,
         "frames": [name for name, pattern in FRAMES.items() if matches(pattern, short)],
-        "sentiment": None, "emotions": [], "stance": {},
+        **assess_tone_and_stance(article),
     }

@@ -1,7 +1,7 @@
 import unittest
 from datetime import date
 
-from clasificar import annotate
+from clasificar import annotate, assess_tone_and_stance
 from paginas import Page, article_from_page, date_value, public_url, url_date
 from recolectar import projection
 
@@ -44,6 +44,23 @@ class ArticleTest(unittest.TestCase):
         child = {"id": "n1", "url": "https://example.test/nota", "text": "Texto reservado", "author": "Autora"}
         public = projection({"schemaVersion": 1, "generatedAt": "", "sources": [], "actors": {}, "articles": [child]})
         self.assertEqual(public["articles"], [{"id": "n1", "url": "https://example.test/nota"}])
+
+    def test_classification_requires_explicit_assessment(self):
+        self.assertIsNone(assess_tone_and_stance({"text": "“Es lamentable”, dijo el dirigente."})["sentiment"])
+        self.assertIsNone(assess_tone_and_stance({"text": "Es preocupante. Es alentador."})["sentiment"])
+        self.assertEqual(assess_tone_and_stance({"text": "Es alentador. Merece reconocimiento."})["sentiment"], "positive")
+        self.assertEqual(assess_tone_and_stance({"section": "Noticias", "text": "Respaldamos a Rodrigo Paz."})["stance"], {})
+        self.assertEqual(assess_tone_and_stance({"section": "Opinión", "text": "No apoyamos a Rodrigo Paz."})["stance"],
+                         {"rodrigo-paz": "negative"})
+        self.assertEqual(assess_tone_and_stance({"section": "Opinión", "text": "Respaldamos a Rodrigo Paz y a Edman Lara."})["stance"], {})
+
+    def test_specific_body_overrides_layout_selectors(self):
+        page = Page('<div class="social-layout"><article><div class="entry-content no-share">'
+                    '<p>El bloque de lectura se reconoce a pesar de las clases de la plantilla.</p>'
+                    '<aside><p>La publicidad anidada se descarta.</p></aside>'
+                    '</div></article></div>')
+        self.assertEqual(len(page.paragraphs), 1)
+        self.assertEqual(page.paragraphs[0][0], 2)
 
 
 if __name__ == "__main__":

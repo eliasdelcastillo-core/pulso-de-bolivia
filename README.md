@@ -9,6 +9,7 @@ El recolector usa la biblioteca estándar de Python 3.12 o posterior. El catálo
 ```sh
 python scripts/recolectar.py --from-date 2026-11-16 --to-date 2026-11-29
 python scripts/recolectar.py --daily
+python scripts/recolectar.py --assess-existing
 ```
 
 La ejecución diaria usa fechas de Bolivia y vuelve a revisar el día anterior para recuperar las publicaciones posteriores al corte. El recolector guarda el corpus completo en `data/noticias.json` y genera el archivo `public/datos/noticias.json` que consume la web. El archivo público contiene titulares, enlaces, fechas, metadatos de clasificación y resultados de la minería. El cuerpo de las noticias, sus bajadas y los diagnósticos de recolección se guardan en el corpus privado.
@@ -30,7 +31,7 @@ En Windows, Node.js y pnpm deben estar disponibles en el `PATH` de tu usuario. S
 
 ## Dimensiones de Analítica
 
-Los agregados usan todas las publicaciones que coinciden con los filtros globales. Los selectores dentro de los gráficos acotan la vista correspondiente. El recolector usa reglas para temas, menciones, territorio y encuadres. El sentimiento y el posicionamiento quedan pendientes de evaluación hasta contar con un método validado.
+Los agregados usan todas las publicaciones que coinciden con los filtros globales. Los selectores dentro de los gráficos acotan la vista correspondiente. El recolector usa reglas para temas, menciones, territorio y encuadres. Para el sentimiento exige expresiones valorativas en el cuerpo del artículo y deja sin evaluar las señales ambiguas o contradictorias. El posicionamiento exige una postura explícita y un referente inequívoco en columnas y editoriales. Las citas atribuidas quedan fuera de ambas evaluaciones.
 
 - **Período personalizado.** La fecha inicial y la final se incluyen. El rango se aplica desde el filtro principal y las series se grafican dentro del período disponible en el corpus.
 - **Volumen de cobertura.** Cuenta notas por día, semana de lunes a domingo o mes calendario en `America/La_Paz`. Los grupos inicial y final pueden ser parciales según las fechas seleccionadas. Los días sin coincidencias aportan cero.

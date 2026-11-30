@@ -13,7 +13,7 @@ ARTICLE_BODY = {
     "articlebody", "article-body", "article-content", "article__body", "articulo__body",
     "body__cuerpo", "nota__body", "field-name-body", "entry-content", "td-post-content",
     "anf-arti-content", "content:encoded", "article-body-content", "article-text",
-    "articulos-texto", "cuerpo", "text-article", "body-note", "text-content", "jeg_article_content",
+    "articulos-texto", "cuerpo", "text-article", "body-note", "text-content", "jeg_article_content", "contin",
 }
 EXCLUDED = re.compile(r"(?:^|[-_ ])(?:related|share|social|footer|sidebar|caption|publicidad|ads|newsletter|tags)(?:$|[-_ ])")
 MONTHS = "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split()
@@ -87,6 +87,7 @@ class Page(HTMLParser):
         self.meta = {}
         self.links = []
         self.link_times = {}
+        self.headline_links = {}
         self.publication_times = []
         self.title = []
         self.description = []
@@ -142,16 +143,23 @@ class Page(HTMLParser):
                 self.description.append(value)
             elif tag == "div" and "qdate" in (attrs.get("class") or "").split():
                 self.publication_times.append(value)
+            elif tag == "a" and attrs.get("href") and any(
+                parent in ("h2", "h3", "h4") for parent, _, _ in body
+            ):
+                self.headline_links.setdefault(attrs["href"], value)
             elif tag == "p":
                 score = 0
-                for parent, attributes, _ in body:
+                for parent, attributes, _ in reversed(body):
                     keys = " ".join(str(attributes.get(key) or "").lower() for key in ("class", "id", "itemprop", "property"))
-                    if parent in ("nav", "aside", "footer", "header") or EXCLUDED.search(keys):
+                    if parent in ("nav", "aside", "footer", "header"):
+                        return
+                    if ARTICLE_BODY.intersection(keys.split()):
+                        score = 2
+                        break
+                    if EXCLUDED.search(keys):
                         return
                     if parent in ("article", "main"):
                         score = max(score, 1)
-                    if ARTICLE_BODY.intersection(keys.split()):
-                        score = 2
                 self.paragraphs.append((score, value))
             return
 
@@ -163,6 +171,9 @@ class Page(HTMLParser):
                 if attrs.get("type") == "application/ld+json":
                     bits.append(value)
                 return
+            if tag == "a":
+                bits.append(value)
+                continue
             if tag in ("p", "h1", "h2") or (tag == "div" and "qdate" in (attrs.get("class") or "").split()):
                 bits.append(value)
                 return
@@ -215,7 +226,7 @@ def article_from_page(site, address, markup, hint=None):
         return None
     subtitle = clean((page.description or [""])[0] or entry.get("description") or meta.get("description") or meta.get("og:description"))
     canonical = next((candidate for value in (page.canonical, meta.get("og:url"), address)
-                      if (candidate := public_url(site["home"], value)) and
+                      if (candidate := public_url(address, value)) and
                       re.search(site["article"], unquote(urlsplit(candidate).path))), None)
     if canonical is None:
         return None
