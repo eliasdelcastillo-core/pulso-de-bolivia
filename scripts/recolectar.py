@@ -46,7 +46,7 @@ class Site:
         self.pattern = re.compile(source["article"])
         self.opener = build_opener(RedirectWithinHost())
         self.last_fetch = 0
-        self.delay = 0.45
+        self.delay = max(0.45, source.get("delay", 0))
         self.rate_limited = False
         self.robots = RobotFileParser()
         robots_url = urljoin(self.home, "/robots.txt")
@@ -119,6 +119,8 @@ def list_url(site, route, page):
         return address
     if site.source.get("paging") == "wp":
         return address.rstrip("/") + f"/page/{page + 1}/"
+    if site.source.get("paging") == "numbered-path":
+        return address.rstrip("/") + f"/p={page + 1}/"
     delimiter = "&" if "?" in address else "?"
     return address + delimiter + urlencode({"page": page})
 
@@ -251,7 +253,7 @@ def discover_feeds(site, start, end, pages):
                 break
 
 
-def collect_source(source, start, end, pages, known_urls, through, checkpoint):
+def collect_source(source, start, end, pages, known_urls, through, checkpoint, repair_urls=None):
     report = {"id": source["id"], "name": source["name"], "discovered": 0, "saved": 0, "existing": 0, "errors": []}
     try:
         site = Site(source)
@@ -307,8 +309,12 @@ def collect_source(source, start, end, pages, known_urls, through, checkpoint):
             report["discovered"] += 1
             keep(article, "")
     else:
-        discover_maps(site, add, start, end)
-        discover_lists(site, add, start, end, pages)
+        if repair_urls is None:
+            discover_maps(site, add, start, end)
+            discover_lists(site, add, start, end, pages)
+        else:
+            for record in repair_urls:
+                add(site.home, record["url"], record.get("section") or "", record["publishedAt"])
         report["discovered"] = len(candidates)
         print(f"{source['name']}: {len(candidates)} enlaces candidatos (intervalo entre peticiones: {site.delay:g} s)",
               flush=True)
@@ -404,6 +410,7 @@ def main():
     parser.add_argument("--to-date", type=date.fromisoformat)
     parser.add_argument("--daily", action="store_true")
     parser.add_argument("--assess-existing", action="store_true", help="Evalúa el corpus existente sin consultar los medios")
+    parser.add_argument("--repair-from", type=Path, help="Revisa las publicaciones sin cuerpo registradas en este JSON")
     parser.add_argument("--pages", type=int, help="Máximo de páginas por archivo o sección")
     parser.add_argument("--source", action="append", help="Limita esta ejecución a un ID de fuente")
     parser.add_argument("--output", type=Path, default=ROOT / "data" / "noticias.json")
@@ -416,7 +423,9 @@ def main():
             parser.error("--assess-existing actúa sobre el corpus guardado y no admite filtros de recolección.")
         corpus = json.loads(args.output.read_text(encoding="utf-8"))
         for article in corpus["articles"]:
-            article.update(assess_tone_and_stance(article))
+            assessment = assess_tone_and_stance(article)
+            article.update(assessment)
+            article["actors"] = sorted(set(article.get("actors", ())) | assessment["stance"].keys())
         corpus["generatedAt"] = datetime.now(BOLIVIA).isoformat()
         write_json(args.output, corpus)
         write_json(args.public_output, projection(corpus))
@@ -441,6 +450,12 @@ def main():
     for article in old:
         if article.get("text") or article.get("captureMethod") == "headline-index":
             existing.setdefault(article["sourceId"], set()).add(url_key(article["url"]))
+    repairs = None
+    if args.repair_from:
+        repairs = {}
+        for article in load_articles(args.repair_from):
+            if not article.get("text") and start <= local_day(article["publishedAt"]) <= end:
+                repairs.setdefault(article["sourceId"], []).append(article)
     through = now if end >= now.date() else None
     reports = []
     total = 0
@@ -453,7 +468,7 @@ def main():
 
     with ThreadPoolExecutor(max_workers=len(sources)) as pool:
         futures = {pool.submit(collect_source, source, start, end, args.pages, existing.get(source["id"], set()), through,
-                               checkpoint): source
+                               checkpoint, repairs.get(source["id"], []) if repairs is not None else None): source
                    for source in sources}
         for future in as_completed(futures):
             source = futures[future]

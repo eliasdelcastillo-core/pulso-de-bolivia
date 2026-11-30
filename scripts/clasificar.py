@@ -10,7 +10,7 @@ def normalize(value):
 ACTORS = {
     "rodrigo-paz": ("Rodrigo Paz", "Autoridad", r"rodrigo paz(?: pereira)?"),
     "edman-lara": ("Edman Lara", "Autoridad", r"edman lara(?: monta[nñ]o)?"),
-    "ejecutivo": ("Órgano Ejecutivo", "Institución", r"(?:organo|poder) ejecutivo|gobierno nacional"),
+    "ejecutivo": ("Órgano Ejecutivo", "Institución", r"(?:organo|poder) ejecutivo|gobierno nacional|gobierno de (?:rodrigo )?paz"),
     "legislativo": ("Órgano Legislativo", "Institución", r"(?:organo|poder) legislativo|asamblea legislativa(?: plurinacional)?"),
     "electoral": ("Órgano Electoral", "Institución", r"organo electoral(?: plurinacional)?|tribunal supremo electoral|tse"),
     "judicial": ("Órgano Judicial", "Institución", r"(?:organo|poder) judicial|tribunal supremo de justicia|tsj"),
@@ -27,7 +27,7 @@ SECTIONS = {
     "Salud": r"salud|bienestar",
     "Internacional": r"mundo|internacional|bbc",
     "Sociedad": r"sociedad|comunidad|local|regionales|cochabamba|la paz|santa cruz|derechos humanos|pueblos indigenas",
-    "Coyuntura": r"coyuntura|pais|nacional|comunicados|opinion|columnistas|columnas|voces|editoriales?|reportajes|entrevistas",
+    "Coyuntura": r"coyuntura|pais|nacional|comunicados|opinion|columnistas|columnas|voces|editorial(?:es)?|reportajes|entrevistas",
 }
 
 TOPIC_WORDS = {
@@ -56,13 +56,18 @@ TONE_EXPRESSIONS = {
     "negative": {
         "Preocupación": r"es preocupante|resulta preocupante|siembra preocupacion|nos preocupa",
         "Indignación": r"resulta inaceptable|es inaceptable|es inadmisible|merece repudio",
-        "Desaprobación": r"es lamentable|resulta lamentable|es un grave retroceso|es un fracaso",
+        "Desaprobación": r"es lamentable|resulta lamentable|es un grave retroceso|es un fracaso|es un grave error|es vergonzoso",
     },
 }
 
 STANCE_EXPRESSIONS = {
     "positive": r"respaldamos|apoyamos|celebramos|saludamos|valoramos positivamente",
     "negative": r"rechazamos|repudiamos|condenamos|nos oponemos|no respaldamos|no apoyamos",
+}
+
+STANCE_PREDICATES = {
+    "positive": r"ha acertado|acerto|acierta|hizo bien|merece (?:nuestro )?respaldo",
+    "negative": r"se equivoco|se equivoca|ha fracasado|cometio un grave error|(?:es|sigue siendo) un gobierno sin rumbo",
 }
 
 EXPLICIT_ATTRIBUTION = re.compile(
@@ -94,10 +99,19 @@ def assess_tone_and_stance(article):
     section = normalize(article.get("section") or "")
     path = normalize(article.get("url") or "")
     positions = {}
-    if matches(r"opinion|columnistas|columnas|editoriales?|voces", section) or re.search(
-        r"/(?:opinion|columnistas|columnas|editoriales?|voces)/", path
+    if matches(r"opinion|columnistas|columnas|editorial(?:es)?|voces", section) or re.search(
+        r"/(?:opinion|columnistas|columnas|editorial(?:es)?|voces)/", path
     ):
         for sentence in sentences:
+            subject = re.match(r"^(?:(?:el|la)\s+)?", sentence).end()
+            references = [(match.end(), actor) for actor, (_, _, name) in ACTORS.items()
+                          if (match := re.match(r"(?:" + name + r")\b", sentence[subject:]))]
+            if references:
+                offset, actor = max(references)
+                predicate = sentence[subject + offset:].lstrip()
+                for polarity, pattern in STANCE_PREDICATES.items():
+                    if re.match(r"^(?:,[^,]{1,130},\s*)?(?:" + pattern + r")\b", predicate):
+                        positions.setdefault(actor, set()).add(polarity)
             for polarity, pattern in STANCE_EXPRESSIONS.items():
                 statement = re.match(r"^(?:nosotros\s+)?(?:" + pattern + r")\s+(?:a\b|al\b|el\b|la\b|las\b|los\b)?\s*(.{3,105})", sentence)
                 if not statement:

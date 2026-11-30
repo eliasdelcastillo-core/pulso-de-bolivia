@@ -3,7 +3,7 @@ from datetime import date
 
 from clasificar import annotate, assess_tone_and_stance
 from paginas import Page, article_from_page, date_value, public_url, url_date
-from recolectar import projection
+from recolectar import projection, rss_records
 
 
 class ArticleTest(unittest.TestCase):
@@ -53,6 +53,10 @@ class ArticleTest(unittest.TestCase):
         self.assertEqual(assess_tone_and_stance({"section": "Opinión", "text": "No apoyamos a Rodrigo Paz."})["stance"],
                          {"rodrigo-paz": "negative"})
         self.assertEqual(assess_tone_and_stance({"section": "Opinión", "text": "Respaldamos a Rodrigo Paz y a Edman Lara."})["stance"], {})
+        self.assertEqual(assess_tone_and_stance({"section": "Editorial",
+                         "text": "El Gobierno de Rodrigo Paz, pese al nuevo anuncio, sigue siendo un gobierno sin rumbo."})["stance"],
+                         {"ejecutivo": "negative"})
+        self.assertEqual(assess_tone_and_stance({"section": "Editorial", "text": "Rodrigo Paz no se equivocó."})["stance"], {})
 
     def test_specific_body_overrides_layout_selectors(self):
         page = Page('<div class="social-layout"><article><div class="entry-content no-share">'
@@ -61,6 +65,29 @@ class ArticleTest(unittest.TestCase):
                     '</div></article></div>')
         self.assertEqual(len(page.paragraphs), 1)
         self.assertEqual(page.paragraphs[0][0], 2)
+
+    def test_feed_keeps_original_timestamp_author_and_text(self):
+        class Feed:
+            source = {}
+
+            def candidate(self, base, href):
+                return public_url(base, href)
+
+        url = "https://example.test/feed/"
+        xml = """<rss xmlns:dc="urn:author" xmlns:content="urn:content"><channel><item>
+          <title>Noticia de prueba</title><link>https://example.test/noticia</link>
+          <pubDate>Mon, 30 Nov 2026 02:10:00 +0000</pubDate><dc:creator>Autora</dc:creator>
+          <content:encoded><![CDATA[<p>Este es el cuerpo completo que devuelve el canal.</p>]]></content:encoded>
+          </item></channel></rss>"""
+        article, = rss_records(Feed(), url, xml)
+        self.assertEqual(article["publishedAt"], "2026-11-29T22:10:00-04:00")
+        self.assertEqual(article["author"], "Autora")
+        self.assertIn("cuerpo completo", article["text"])
+
+    def test_headline_archive_only_accepts_linked_headings(self):
+        page = Page('<h3><a href="/2026/11/29/noticia">Titular <em>completo</em></a></h3>'
+                    '<nav><a href="/2026/11/29/otra">Enlace lateral</a></nav>')
+        self.assertEqual(page.headline_links, {"/2026/11/29/noticia": "Titular completo"})
 
 
 if __name__ == "__main__":

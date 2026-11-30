@@ -172,7 +172,7 @@ function Sentiment({ analytics, total }) {
 }
 
 function Position({ analytics, total }) {
-  const [selection, setSelection] = useState('');
+  const [selection, setSelection] = useState(() => analytics.positions?.find(({ counts }) => sumPolarity(counts) > 0)?.id ?? '');
   if (!analytics.positions?.length) return <NoData />;
   const targets = analytics.positions;
   const target = targets.find(({ id }) => id === selection) ?? targets[0];
