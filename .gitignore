@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env.local
+.env.*.local
+__pycache__/
+data/noticias.json
+public/datos/noticias.json

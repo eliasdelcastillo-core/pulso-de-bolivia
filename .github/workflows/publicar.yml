@@ -1,0 +1,54 @@
+name: Publicar Pulso de Bolivia
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '11.25.0'
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - name: Verificar la proyección pública
+        run: |
+          node --input-type=module - <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const corpus = JSON.parse(readFileSync('public/datos/noticias.json', 'utf8'));
+          assert.equal(corpus.schemaVersion, 1);
+          assert.ok(corpus.articles.length > 0);
+          const fields = new Set(['id', 'sourceId', 'source', 'url', 'title', 'publishedAt', 'datePrecision', 'topic', 'department', 'actors', 'sentiment', 'emotions', 'stance', 'frames']);
+          for (const article of corpus.articles) {
+            assert.ok(Object.keys(article).every(field => fields.has(field)));
+            assert.match(article.url, /^https?:\/\//);
+          }
+          JS
+      - run: pnpm build
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - name: Publicar
+        id: deployment
+        uses: actions/deploy-pages@v4

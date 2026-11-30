@@ -1,0 +1,50 @@
+import unittest
+from datetime import date
+
+from clasificar import annotate
+from paginas import Page, article_from_page, date_value, public_url, url_date
+from recolectar import projection
+
+
+class ArticleTest(unittest.TestCase):
+    def test_original_date_timezone_and_precision(self):
+        self.assertEqual(date_value("2026-11-30T02:15:00Z").isoformat(), "2026-11-29T22:15:00-04:00")
+        self.assertEqual(date_value("27 de noviembre, 2026 - 16:52").isoformat(), "2026-11-27T16:52:00-04:00")
+        self.assertEqual(date_value("29/11/2026 14:50").isoformat(), "2026-11-29T14:50:00-04:00")
+        self.assertEqual(url_date("https://example.test/politica/20261129/article.html"), date(2026, 11, 29))
+
+    def test_public_link_and_editorial_body(self):
+        base = "https://example.test/"
+        address = base + "politica/20261129/noticia-de-prueba.html"
+        markup = """
+          <meta property="og:type" content="article">
+          <link rel="canonical" href="?utm_source=correo">
+          <article>
+            <h1>Rodrigo Paz anuncia un acuerdo en Tarija</h1>
+            <div class="qdate">29 de noviembre, 2026 - 11:02</div>
+            <div class="anf-arti-content">
+              <p>El Órgano Ejecutivo anunció un acuerdo tras reunirse con representantes.</p>
+            </div>
+            <aside><p>Contenido ajeno al cuerpo del artículo que se debe descartar.</p></aside>
+          </article>
+        """
+        article = article_from_page({"home": base, "article": r"^/politica/[0-9]{8}/[^/]+\.html$"}, address, markup)
+        self.assertEqual(article["url"], address)
+        self.assertEqual(article["publishedAt"], "2026-11-29T11:02:00-04:00")
+        self.assertNotIn("Contenido ajeno", article["text"])
+        analysis = annotate(article, "politica")
+        self.assertEqual(analysis["department"], "Tarija")
+        self.assertEqual(analysis["actors"], ["rodrigo-paz", "ejecutivo"])
+        self.assertIsNone(analysis["sentiment"])
+
+    def test_list_metadata_and_private_projection(self):
+        page = Page('<ku-card url="/politica/nota" created-at="29/11/2026 14:50"></ku-card>')
+        self.assertEqual(page.link_times["/politica/nota"], "29/11/2026 14:50")
+        self.assertIsNone(public_url("https://example.test", "https://otro.test/nota"))
+        child = {"id": "n1", "url": "https://example.test/nota", "text": "Texto reservado", "author": "Autora"}
+        public = projection({"schemaVersion": 1, "generatedAt": "", "sources": [], "actors": {}, "articles": [child]})
+        self.assertEqual(public["articles"], [{"id": "n1", "url": "https://example.test/nota"}])
+
+
+if __name__ == "__main__":
+    unittest.main()

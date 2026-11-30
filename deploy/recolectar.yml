@@ -1,0 +1,50 @@
+name: Recolectar y actualizar Pulso de Bolivia
+
+on:
+  schedule:
+    # 03:30 UTC son las 23:30 del día anterior en Bolivia.
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+    inputs:
+      from-date:
+        description: Fecha inicial opcional (AAAA-MM-DD)
+      to-date:
+        description: Fecha final opcional (AAAA-MM-DD)
+
+permissions:
+  contents: write
+
+concurrency:
+  group: corpus-pulso-bolivia
+  cancel-in-progress: false
+
+jobs:
+  recolectar:
+    if: github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Ejecutar el recolector
+        env:
+          FROM_DATE: ${{ inputs.from-date }}
+          TO_DATE: ${{ inputs.to-date }}
+        run: |
+          if [[ -n "$FROM_DATE" || -n "$TO_DATE" ]]; then
+            test -n "$FROM_DATE" && test -n "$TO_DATE"
+            python scripts/recolectar.py --from-date "$FROM_DATE" --to-date "$TO_DATE"
+          else
+            python scripts/recolectar.py --daily
+          fi
+      - name: Guardar el corpus completo en el repositorio privado
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add data/noticias.json
+          if ! git diff --staged --quiet; then
+            git commit -m 'Actualizar corpus privado de noticias'
+            git push origin HEAD
+          fi
