@@ -454,8 +454,11 @@ def projection(corpus):
     return {
         "schemaVersion": corpus["schemaVersion"],
         "generatedAt": corpus["generatedAt"],
-        "sources": corpus["sources"],
-        "actors": corpus["actors"],
+        "sources": [{key: source[key] for key in ("id", "name", "url")} for source in corpus["sources"]],
+        "actors": {
+            actor_id: {key: actor[key] for key in ("label", "type")}
+            for actor_id, actor in corpus["actors"].items()
+        },
         "articles": [{key: article[key] for key in visible if key in article} for article in corpus["articles"]],
     }
 
@@ -487,7 +490,9 @@ def main():
     parser.add_argument("--from-date", type=date.fromisoformat)
     parser.add_argument("--to-date", type=date.fromisoformat)
     parser.add_argument("--daily", action="store_true")
-    parser.add_argument("--assess-existing", action="store_true", help="Evalúa el corpus existente sin consultar los medios")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--assess-existing", action="store_true", help="Evalúa el corpus existente sin consultar los medios")
+    modes.add_argument("--project-existing", action="store_true", help="Genera el JSON público desde el corpus guardado")
     parser.add_argument("--repair-from", type=Path, help="Revisa las publicaciones sin cuerpo registradas en este JSON")
     parser.add_argument("--pages", type=int, help="Máximo de páginas por archivo o sección")
     parser.add_argument("--source", action="append", help="Limita esta ejecución a un ID de fuente")
@@ -496,6 +501,17 @@ def main():
     args = parser.parse_args()
     if args.pages is None:
         args.pages = 3 if args.daily else 14
+    if args.project_existing:
+        if args.from_date or args.to_date or args.daily or args.source or args.repair_from:
+            parser.error("--project-existing no admite filtros de recolección.")
+        if args.output.resolve() == args.public_output.resolve():
+            parser.error("El JSON público y el corpus privado deben guardarse en rutas distintas.")
+        corpus = json.loads(args.output.read_text(encoding="utf-8"))
+        if corpus.get("schemaVersion") != 1 or not isinstance(corpus.get("articles"), list) or not corpus["articles"]:
+            parser.error("El corpus privado no contiene publicaciones en el formato esperado.")
+        write_json(args.public_output, projection(corpus))
+        print(f"{len(corpus['articles'])} publicaciones en la proyección pública")
+        return 0
     if args.assess_existing:
         if args.from_date or args.to_date or args.daily or args.source:
             parser.error("--assess-existing actúa sobre el corpus guardado y no admite filtros de recolección.")

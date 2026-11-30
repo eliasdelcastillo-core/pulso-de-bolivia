@@ -14,7 +14,7 @@ python scripts/recolectar.py --assess-existing
 
 La ejecución diaria usa fechas de Bolivia y vuelve a revisar el día anterior para recuperar las publicaciones posteriores al corte. El recolector guarda el corpus completo en `data/noticias.json` y genera el archivo `public/datos/noticias.json` que consume la web. El archivo público contiene titulares, enlaces, fechas, metadatos de clasificación y resultados de la minería. El cuerpo de las noticias, sus bajadas y los diagnósticos de recolección se guardan en el corpus privado.
 
-El sitio se construye con `pnpm build` y el workflow `publicar.yml` despliega el directorio `dist` en GitHub Pages. El workflow `deploy/recolectar.yml` se instala como `.github/workflows/recolectar.yml` en el repositorio privado. Está programado para las 23:30 de Bolivia y guarda el corpus allí. La transferencia automática de la proyección entre los dos repositorios se configura por separado.
+El sitio se construye con `pnpm build` y el workflow `publicar.yml` despliega el directorio `dist` en GitHub Pages. El workflow `deploy/recolectar.yml` se instala como `.github/workflows/recolectar.yml` en el repositorio privado. La recolección está programada para las 23:30 de Bolivia. Al terminar, guarda el corpus completo en el repositorio privado y sincroniza `public/datos/noticias.json` con el repositorio público mediante una clave de despliegue guardada en el secreto `PULSO_PUBLIC_DEPLOY_KEY`. Ese cambio activa GitHub Pages. La opción manual `publish_only` permite volver a publicar el corpus guardado.
 
 ## Arranque local
 

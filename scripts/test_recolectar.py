@@ -44,8 +44,14 @@ class ArticleTest(unittest.TestCase):
         self.assertEqual(page.link_times["/politica/nota"], "29/11/2026 14:50")
         self.assertIsNone(public_url("https://example.test", "https://otro.test/nota"))
         child = {"id": "n1", "url": "https://example.test/nota", "text": "Texto reservado", "author": "Autora"}
-        public = projection({"schemaVersion": 1, "generatedAt": "", "sources": [], "actors": {}, "articles": [child]})
+        source = {"id": "medio", "name": "Medio", "url": "https://example.test", "diagnostics": "Privado"}
+        actor = {"label": "Referente", "type": "Institución", "notes": "Privadas"}
+        public = projection({"schemaVersion": 1, "generatedAt": "", "sources": [source],
+                             "actors": {"actor": actor}, "articles": [child], "lastRun": {"errors": []}})
         self.assertEqual(public["articles"], [{"id": "n1", "url": "https://example.test/nota"}])
+        self.assertEqual(public["sources"], [{key: source[key] for key in ("id", "name", "url")}])
+        self.assertEqual(public["actors"], {"actor": {"label": "Referente", "type": "Institución"}})
+        self.assertNotIn("lastRun", public)
 
     def test_classification_requires_explicit_assessment(self):
         self.assertIsNone(assess_tone_and_stance({"text": "“Es lamentable”, dijo el dirigente."})["sentiment"])

@@ -10,6 +10,10 @@ on:
         description: Fecha inicial opcional (AAAA-MM-DD)
       to-date:
         description: Fecha final opcional (AAAA-MM-DD)
+      publish_only:
+        description: Volver a publicar el corpus guardado sin recolectar noticias
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -29,6 +33,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Ejecutar el recolector
+        if: ${{ !inputs.publish_only }}
         env:
           FROM_DATE: ${{ inputs.from-date }}
           TO_DATE: ${{ inputs.to-date }}
@@ -40,6 +45,7 @@ jobs:
             python scripts/recolectar.py --daily
           fi
       - name: Guardar el corpus completo en el repositorio privado
+        if: ${{ !inputs.publish_only }}
         run: |
           git config user.name github-actions[bot]
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -48,3 +54,35 @@ jobs:
             git commit -m 'Actualizar corpus privado de noticias'
             git push origin HEAD
           fi
+      - name: Sincronizar el JSON público y activar GitHub Pages
+        env:
+          PULSO_PUBLIC_DEPLOY_KEY: ${{ secrets.PULSO_PUBLIC_DEPLOY_KEY }}
+          REPUBLISH: ${{ inputs.publish_only }}
+        run: |
+          set -euo pipefail
+          test -n "$PULSO_PUBLIC_DEPLOY_KEY"
+          publish_dir="$(mktemp -d)"
+          trap 'rm -f "$publish_dir/id_ed25519"' EXIT
+          umask 077
+          printf '%s\n' "$PULSO_PUBLIC_DEPLOY_KEY" > "$publish_dir/id_ed25519"
+          unset PULSO_PUBLIC_DEPLOY_KEY
+          python scripts/recolectar.py --project-existing --public-output "$publish_dir/noticias.json"
+
+          # Clave de host Ed25519 publicada por GitHub.
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$publish_dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i '$publish_dir/id_ed25519' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$publish_dir/known_hosts'"
+          git clone --quiet --depth 1 --single-branch --branch main git@github.com:eliasdelcastillo-core/pulso-de-bolivia.git "$publish_dir/sitio"
+          cd "$publish_dir/sitio"
+          cp "$publish_dir/noticias.json" public/datos/noticias.json
+          git add -- public/datos/noticias.json
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if git diff --staged --quiet; then
+            if [[ "$REPUBLISH" != "true" ]]; then
+              exit 0
+            fi
+            git commit --allow-empty -m 'Volver a publicar el corpus de Pulso de Bolivia'
+          else
+            git commit -m 'Actualizar el JSON público de Pulso de Bolivia'
+          fi
+          git push origin HEAD:refs/heads/main
