@@ -1,9 +1,10 @@
+import json
 import unittest
 from datetime import date
 
 from clasificar import annotate, assess_tone_and_stance
 from paginas import Page, article_from_page, date_value, public_url, url_date
-from recolectar import discover_lists, projection, rss_records
+from recolectar import discover_lists, discover_wordpress_posts, projection, rss_records
 
 
 class ArticleTest(unittest.TestCase):
@@ -111,6 +112,36 @@ class ArticleTest(unittest.TestCase):
         discover_lists(Site(), lambda _, url, section, stamp: found.append(url),
                        date(2026, 11, 23), date(2026, 11, 23), 3)
         self.assertEqual(found, ["https://example.test/2026/11/noticia"])
+
+    def test_wordpress_archive_uses_original_date_and_respects_protected_content(self):
+        class Site:
+            home = "https://example.test/"
+            source = {"wordpressPosts": "/wp-json/wp/v2/posts"}
+            rate_limited = False
+
+            def fetch(self, address):
+                return json.dumps([{
+                    "id": 42,
+                    "link": "https://example.test/2026/11/noticia",
+                    "date_gmt": "2026-11-30T02:15:00",
+                    "title": {"rendered": "Titular &amp; contexto"},
+                    "content": {"rendered": "<p>Este contenido se declara protegido.</p>", "protected": True},
+                    "_embedded": {
+                        "author": [{"name": "Autora"}],
+                        "wp:term": [[{"name": "Economía", "taxonomy": "category"}]],
+                    },
+                }])
+
+            def candidate(self, base, href):
+                return public_url(base, href)
+
+        day = date(2026, 11, 29)
+        article, = discover_wordpress_posts(Site(), day, day)
+        self.assertEqual(article["publishedAt"], "2026-11-29T22:15:00-04:00")
+        self.assertEqual(article["title"], "Titular & contexto")
+        self.assertEqual(article["author"], "Autora")
+        self.assertEqual(article["section"], "Economía")
+        self.assertIsNone(article["text"])
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
+from itertools import count
 from pathlib import Path
 from threading import Lock
 from urllib.error import HTTPError, URLError
@@ -255,6 +256,75 @@ def discover_feeds(site, start, end, pages):
                 break
 
 
+def discover_wordpress_posts(site, start, end):
+    for offset in range((end - start).days + 1):
+        day = start + timedelta(days=offset)
+        midnight = datetime(day.year, day.month, day.day, tzinfo=BOLIVIA)
+        for hour in (0, 6, 12, 18):
+            after = midnight + timedelta(hours=hour)
+            before = after + timedelta(hours=6, seconds=-1)
+            yield from wordpress_archive_window(site, after, before)
+            if site.rate_limited:
+                return
+
+
+def wordpress_archive_window(site, after, before):
+    endpoint = urljoin(site.home, site.source["wordpressPosts"])
+    page_size = 25
+    params = {
+        "after": after.replace(tzinfo=None).isoformat(),
+        "before": before.replace(tzinfo=None).isoformat(),
+        "per_page": page_size,
+        "_fields": "id,link,date,date_gmt,title,content,excerpt,author,categories,_links,_embedded",
+        "_embed": "author,wp:term",
+    }
+    seen = set()
+    for number in count(1):
+        address = endpoint + "?" + urlencode({**params, "page": number})
+        markup = site.fetch(address)
+        if not markup:
+            return
+        try:
+            entries = json.loads(markup)
+        except json.JSONDecodeError:
+            site.error("el archivo de WordPress no devolvió JSON válido", address)
+            return
+        if not isinstance(entries, list):
+            site.error("el archivo de WordPress no devolvió una lista de publicaciones", address)
+            return
+        new = [entry for entry in entries if entry["id"] not in seen]
+        timestamps = []
+        for entry in new:
+            seen.add(entry["id"])
+            published = date_value((entry.get("date_gmt") or "") + "Z") or date_value(entry.get("date"))
+            if not isinstance(published, datetime):
+                continue
+            timestamps.append(published)
+            url = site.candidate(address, entry.get("link") or "")
+            title = clean(re.sub(r"<[^>]+>", " ", entry.get("title", {}).get("rendered") or ""))
+            if not url or not title or not after <= published <= before:
+                continue
+            content = entry.get("content") or {}
+            body_markup = "" if content.get("protected") else content.get("rendered") or ""
+            body_page = Page("<article>" + body_markup + "</article>")
+            paragraphs = [text for score, text in body_page.paragraphs if score and len(text) > 15]
+            body = "\n\n".join(dict.fromkeys(paragraphs))
+            excerpt = clean(re.sub(r"<[^>]+>", " ", entry.get("excerpt", {}).get("rendered") or ""))
+            embedded = entry.get("_embedded") or {}
+            author = next((clean(item.get("name")) for item in embedded.get("author", []) if item.get("name")), "")
+            categories = [clean(item.get("name")) for group in embedded.get("wp:term", [])
+                          for item in group if item.get("taxonomy") == "category" and item.get("name")]
+            yield {
+                "url": url, "title": title, "publishedAt": published.isoformat(),
+                "datePrecision": "time",
+                "subtitle": excerpt or None, "summary": excerpt or body.split("\n", 1)[0][:420],
+                "author": author or None, "section": ", ".join(categories) or None,
+                "text": body or None, "captureMethod": "wordpress",
+            }
+        if len(entries) < page_size or not new or any(published < after for published in timestamps):
+            return
+
+
 def collect_source(source, start, end, pages, known_urls, through, checkpoint, repair_urls=None):
     report = {"id": source["id"], "name": source["name"], "discovered": 0, "saved": 0, "existing": 0, "errors": []}
     try:
@@ -306,18 +376,23 @@ def collect_source(source, start, end, pages, known_urls, through, checkpoint, r
             checkpoint(pending)
             pending.clear()
 
+    if source.get("wordpressPosts") and repair_urls is None:
+        for article in discover_wordpress_posts(site, start, end):
+            report["discovered"] += 1
+            keep(article, "")
+
     if source.get("feedOnly"):
         for article in discover_feeds(site, start, end, pages):
             report["discovered"] += 1
             keep(article, "")
-    else:
+    elif not site.rate_limited and (not report["discovered"] or site.errors):
         if repair_urls is None:
             discover_maps(site, add, start, end)
             discover_lists(site, add, start, end, pages)
         else:
             for record in repair_urls:
                 add(site.home, record["url"], record.get("section") or "", record["publishedAt"])
-        report["discovered"] = len(candidates)
+        report["discovered"] += len(candidates)
         print(f"{source['name']}: {len(candidates)} enlaces candidatos (intervalo entre peticiones: {site.delay:g} s)",
               flush=True)
         for address, (section, stamp) in candidates.items():
@@ -339,7 +414,8 @@ def collect_source(source, start, end, pages, known_urls, through, checkpoint, r
     if pending:
         checkpoint(pending)
     report["errors"] = site.errors
-    print(f"{source['name']}: {report['saved']} recuperados, {report['existing']} registrados, {len(candidates)} enlaces candidatos",
+    print(f"{source['name']}: {report['saved']} recuperados, {report['existing']} registrados, "
+          f"{report['discovered']} enlaces candidatos",
           flush=True)
     return [], report
 

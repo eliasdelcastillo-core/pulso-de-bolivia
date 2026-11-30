@@ -4,7 +4,7 @@ Observatorio de prensa digital en React y Vite. Noticias y Analítica usan el mi
 
 ## Recolección y publicación
 
-El recolector usa la biblioteca estándar de Python 3.12 o posterior. El catálogo de doce medios está en `scripts/fuentes.json`. Recorre los mapas y listados públicos por medio, aplica sus reglas de `robots.txt` y deduplica por URL dentro de cada fuente. Registra las rutas con problemas para poder revisar la cobertura. Una fecha sin hora conserva precisión de día.
+El recolector usa la biblioteca estándar de Python 3.12 o posterior. El catálogo de doce medios está en `scripts/fuentes.json`. Consulta los canales, mapas y listados públicos de cada medio, aplica sus reglas de `robots.txt` y deduplica por URL dentro de cada fuente. Registra las rutas con problemas para poder revisar la cobertura. Una fecha sin hora conserva precisión de día.
 
 ```sh
 python scripts/recolectar.py --from-date 2026-11-16 --to-date 2026-11-29

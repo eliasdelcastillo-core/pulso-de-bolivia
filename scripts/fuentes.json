@@ -9,6 +9,6 @@
   {"id":"brujula","name":"Brújula Digital","home":"https://brujuladigital.net/","maps":["/sitemap-news.xml"],"sections":["/politica","/economia","/sociedad","/mundo","/opinion","/reportajes"],"paging":"numbered-path","article":"^/[^/]+/(?:[0-9]{4}/[0-9]{2}/[0-9]{2}/[^/]+|[^/]+-[0-9]{4,})/?$"},
   {"id":"anf","name":"Agencia de Noticias Fides","home":"https://www.noticiasfides.com/","sections":["/nacional/politica","/nacional/sociedad","/economia","/mundo","/salud","/opinion"],"article":"^/(?:nacional/(?:politica|sociedad|seguridad)|opinion|economia|mundo|salud|derechos-humanos|pueblos-indigenas)/[^/]+-[^/]+"},
   {"id":"urgente","name":"Urgente.bo","home":"https://www.urgente.bo/","sections":["/coyuntura","/salud","/opinion"],"article":"^/noticia/[^/]+/?$"},
-  {"id":"eju","name":"Eju.tv","home":"https://eju.tv/","sections":["/category/economia/","/category/mundo/","/category/opinion/","/category/politica/","/category/sociedad/"],"article":"^/20[0-9]{2}/[0-9]{2}/[^/]{12,}/?$","paging":"wp","dailyArchive":true},
+  {"id":"eju","name":"Eju.tv","home":"https://eju.tv/","sections":["/category/economia/","/category/mundo/","/category/opinion/","/category/politica/","/category/sociedad/"],"article":"^/20[0-9]{2}/[0-9]{2}/[^/]{12,}/?$","paging":"wp","dailyArchive":true,"wordpressPosts":"/wp-json/wp/v2/posts"},
   {"id":"erbol","name":"Erbol","home":"https://erbol.com.bo/","sections":["/nacional","/economia","/mundo","/opiniones"],"article":"^/(?:nacional|econom[ií]a|mundo|opinion|sociedad|salud)/[^/]+-[^/]+"}
 ]
