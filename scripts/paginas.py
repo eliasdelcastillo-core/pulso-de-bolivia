@@ -14,6 +14,7 @@ ARTICLE_BODY = {
     "body__cuerpo", "nota__body", "field-name-body", "entry-content", "td-post-content",
     "anf-arti-content", "content:encoded", "article-body-content", "article-text",
     "articulos-texto", "cuerpo", "text-article", "body-note", "text-content", "jeg_article_content", "contin",
+    "qtexto", "t-content__body",
 }
 EXCLUDED = re.compile(r"(?:^|[-_ ])(?:related|share|social|footer|sidebar|caption|publicidad|ads|newsletter|tags)(?:$|[-_ ])")
 MONTHS = "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split()
@@ -57,11 +58,15 @@ def date_value(raw):
             timestamp = parsedate_to_datetime(value)
         except (ValueError, TypeError):
             numeric = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})(?:\s+(\d{2}):(\d{2}))?", value)
-            found = numeric or re.search(r"(\d{1,2})\s+(?:de\s+)?(" + "|".join(MONTHS) +
+            month_first = re.fullmatch(r"(" + "|".join(MONTHS) + r")\s+(\d{1,2}),?\s+(\d{4})(?:\s+(\d{2}):(\d{2}))?",
+                                       value.lower())
+            found = numeric or month_first or re.search(r"(\d{1,2})\s+(?:de\s+)?(" + "|".join(MONTHS) +
                                         r")[,\s]+(?:de\s+)?(\d{4})(?:\D+?(\d{2}):(\d{2}))?", value.lower())
             if not found:
                 return None
             day, month, year, hour, minute = found.groups()
+            if month_first:
+                day, month = month, day
             number = int(month) if numeric else MONTHS.index(month) + 1
             if hour is None:
                 return date(int(year), number, int(day))
@@ -143,10 +148,11 @@ class Page(HTMLParser):
                 self.description.append(value)
             elif tag == "div" and "qdate" in (attrs.get("class") or "").split():
                 self.publication_times.append(value)
-            elif tag == "a" and attrs.get("href") and any(
-                parent in ("h2", "h3", "h4") for parent, _, _ in body
-            ):
-                self.headline_links.setdefault(attrs["href"], value)
+            elif tag == "a" and attrs.get("href"):
+                if any(parent in ("h2", "h3", "h4") for parent, _, _ in body):
+                    self.headline_links.setdefault(attrs["href"], value)
+                if any("jeg_meta_date" in (attributes.get("class") or "").split() for _, attributes, _ in body):
+                    self.link_times.setdefault(attrs["href"], value)
             elif tag == "p":
                 score = 0
                 for parent, attributes, _ in reversed(body):

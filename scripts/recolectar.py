@@ -163,11 +163,9 @@ def discover_maps(site, add, start, end):
 
 
 def discover_lists(site, add, start, end, pages):
-    routes = list(site.source["sections"])
-    if site.source.get("dailyArchive"):
-        routes = [(start + timedelta(days=offset)).strftime("/%Y/%m/%d/")
-                  for offset in range((end - start).days + 1)] + routes
-    for route in [site.home, *routes]:
+    archives = [(start + timedelta(days=offset)).strftime("/%Y/%m/%d/")
+                for offset in range((end - start).days + 1)] if site.source.get("dailyArchive") else []
+    for route in [site.home, *archives, *site.source["sections"]]:
         seen = set()
         for page_number in range(1 if route == site.home else pages):
             address = list_url(site, route, page_number)
@@ -179,6 +177,8 @@ def discover_lists(site, add, start, end, pages):
                           if (candidate := site.candidate(address, href))}
             new_links = [link for link in page_links if link not in seen]
             if not new_links:
+                if page_number == 0 and route in archives:
+                    continue
                 break
             seen.update(new_links)
             dates_found = [day for link in new_links if (day := url_date(link))]
@@ -196,11 +196,13 @@ def rss_records(site, address, markup):
         root = ElementTree.fromstring(markup)
     except ElementTree.ParseError:
         if site.source.get("feedHeadlines"):
-            for href, title in Page(markup).headline_links.items():
+            page = Page(markup)
+            for href, title in page.headline_links.items():
                 url = site.candidate(address, href)
-                if url and (published := url_date(url)) and len(title) >= 12:
+                if url and (published := date_value(page.link_times.get(href)) or url_date(url)) and len(title) >= 12:
                     yield {
-                        "url": url, "title": title, "publishedAt": published.isoformat(), "datePrecision": "day",
+                        "url": url, "title": title, "publishedAt": published.isoformat(),
+                        "datePrecision": "time" if isinstance(published, datetime) else "day",
                         "subtitle": None, "summary": "", "author": None, "section": None, "text": None,
                         "captureMethod": "headline-index",
                     }
@@ -448,7 +450,7 @@ def main():
     old = load_articles(args.output)
     existing = {}
     for article in old:
-        if article.get("text") or article.get("captureMethod") == "headline-index":
+        if article.get("text") or (article.get("captureMethod") == "headline-index" and article["datePrecision"] == "time"):
             existing.setdefault(article["sourceId"], set()).add(url_key(article["url"]))
     repairs = None
     if args.repair_from:
